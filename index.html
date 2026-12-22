@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>错题举一反三打印机</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{background:#f5f7fa;color:#222;padding-bottom:70px}
+.tab-bar{position:fixed;bottom:0;left:0;right:0;height:60px;background:#fff;display:flex;border-top:1px solid #eee;z-index:99}
+.tab-item{flex:1;display:flex;align-items:center;justify-content:center;flex-direction:column;font-size:13px;color:#666}
+.tab-item.active{color:#2563eb}
+.page{display:none;padding:16px}
+.page.active{display:block}
+.upload-area{border:2px dashed #cbd5e1;border-radius:12px;padding:30px;text-align:center;margin-bottom:16px}
+.upload-area input{display:none}
+.btn{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:10px 16px;font-size:15px;margin:4px;cursor:pointer}
+.btn.secondary{background:#fff;color:#2563eb;border:1px solid #2563eb}
+textarea,input[type=text]{width:100%;border:1px solid #ddd;border-radius:8px;padding:10px;font-size:15px;margin:8px 0}
+.card{background:#fff;border-radius:12px;padding:14px;margin:10px 0;box-shadow:0 1px 4px #00000012}
+.hint{color:#64748b;font-size:13px;margin:6px 0}
+.tag{display:inline-block;background:#eef2ff;color:#2563eb;padding:3px 8px;border-radius:99px;font-size:12px}
+.err-highlight{background:#fef08a;padding:0 2px}
+.check-row{display:flex;align-items:center;gap:8px;margin:6px 0}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.preview-img{max-width:100%;border-radius:8px;margin:8px 0}
+</style>
+</head>
+<body>
+<div id="page1" class="page active">
+  <div class="upload-area" onclick="document.getElementById('imgInput').click()">
+    <p>📷 点击拍照 / 从相册选择错题图片</p>
+    <input id="imgInput" type="file" accept="image/*" capture="environment">
+  </div>
+  <img id="previewImg" class="preview-img" style="display:none">
+  <div class="hint">识别结果（可手动修改）</div>
+  <textarea id="originText" rows="4" placeholder="OCR识别后的错题内容..."></textarea>
+  <input id="knowledgePoint" type="text" placeholder="自动识别知识点，也可以手动填写">
+  <div class="toolbar">
+    <button class="btn" onclick="runOCR()">开始识别</button>
+    <button class="btn" onclick="genQuestions()">生成举一反三（3题）</button>
+    <button class="btn secondary" onclick="resetPage()">清空</button>
+  </div>
+  <div id="loadingTip" class="hint" style="display:none">处理中，请稍候...</div>
+  <div id="genResult"></div>
+  <button class="btn" id="saveBtn" style="display:none;width:100%" onclick="saveNote()">保存到错题本</button>
+</div>
+
+<div id="page2" class="page">
+  <div class="toolbar">
+    <button class="btn secondary" onclick="selectAll()">全选</button>
+    <button class="btn" onclick="exportPDF()">导出选中PDF打印</button>
+  </div>
+  <div id="noteList"></div>
+</div>
+
+<div class="tab-bar">
+  <div class="tab-item active" data-page="page1" onclick="switchTab(this)">📸 错题识别</div>
+  <div class="tab-item" data-page="page2" onclick="switchTab(this)">📖 错题本</div>
+</div>
+
+<script>
+const { jsPDF } = window.jspdf;
+let currentNote = null;
+let noteData = JSON.parse(localStorage.getItem("cuotiben")) || [];
+let selectedIds = new Set();
+
+function switchTab(el){
+  document.querySelectorAll(".tab-item").forEach(t=>t.classList.remove("active"));
+  el.classList.add("active");
+  const target = el.dataset.page;
+  document.querySelectorAll(".page").forEach(p=>p.classList.remove("active"));
+  document.getElementById(target).classList.add("active");
+  if(target==="page2") renderNoteList();
+}
+
+function runOCR(){
+  const file = document.getElementById("imgInput").files[0];
+  if(!file) return alert("请先选择图片");
+  document.getElementById("loadingTip").style.display="block";
+  Tesseract.recognize(file,"chi_sim+eng",{logger:m=>{}}).then(r=>{
+    document.getElementById("originText").value = r.data.text.trim();
+    autoKnowledge(r.data.text.trim());
+  }).catch(e=>alert("识别失败："+e)).finally(()=>{
+    document.getElementById("loadingTip").style.display="none";
+  })
+}
+
+function autoKnowledge(txt){
+  const map={
+    "一元二次":"一元二次方程",
+    "现在完成":"现在完成时",
+    "欧姆":"欧姆定律",
+    "勾股":"勾股定理",
+    "定语从句":"定语从句",
+    "浮力":"浮力",
+    "分数":"分数运算"
+  }
+  for(let k in map){
+    if(txt.includes(k)){
+      document.getElementById("knowledgePoint").value=map[k];
+      return
+    }
+  }
+  document.getElementById("knowledgePoint").value="";
+}
+
+async function genQuestions(){
+  const origin = document.getElementById("originText").value.trim();
+  const kp = document.getElementById("knowledgePoint").value.trim();
+  if(!origin) return alert("请先识别或填写原题");
+  if(!kp) return alert("请填写知识点");
+  document.getElementById("loadingTip").style.display="block";
+  await new Promise(r=>setTimeout(r,1200));
+  const mock = [
+    {q:"变式题目1（同知识点）",ans:"答案1",explain:"<span class='err-highlight'>易错点：</span>xxx容易忽略xx条件"},
+    {q:"变式题目2（同知识点）",ans:"答案2",explain:"<span class='err-highlight'>易错点：</span>容易混淆xx概念"},
+    {q:"变式题目3（同知识点）",ans:"答案3",explain:"<span class='err-highlight'>易错点：</span>不要忘记分类讨论"}
+  ]
+  currentNote = {origin,kp,list:mock,time:new Date().toLocaleString(),id:Date.now()};
+  let html = `<div class="card"><h4>原题</h4><p>${origin}</p><div class="tag">${kp}</div><hr style="margin:12px 0">`;
+  mock.forEach((it,i)=>{
+    html += `<p><b>第${i+1}题：</b>${it.q}</p>
+    <p>✅答案：${it.ans}</p>
+    <p>💡解析：${it.explain}</p><br>`
+  })
+  html += "</div>";
+  document.getElementById("genResult").innerHTML = html;
+  document.getElementById("saveBtn").style.display="block";
+  document.getElementById("loadingTip").style.display="none";
+}
+
+function saveNote(){
+  if(!currentNote) return;
+  noteData.unshift(currentNote);
+  localStorage.setItem("cuotiben",JSON.stringify(noteData));
+  alert("✅保存成功！到错题本查看");
+  currentNote=null;
+}
+
+function resetPage(){
+  document.getElementById("originText").value="";
+  document.getElementById("knowledgePoint").value="";
+  document.getElementById("genResult").innerHTML="";
+  document.getElementById("previewImg").style.display="none";
+  document.getElementById("saveBtn").style.display="none";
+  document.getElementById("imgInput").value="";
+}
+
+document.getElementById("imgInput").onchange=e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  const r=new FileReader();
+  r.onload=ev=>{
+    const img=document.getElementById("previewImg");
+    img.src=ev.target.result;
+    img.style.display="block";
+  }
+  r.readAsDataURL(f);
+}
+
+function renderNoteList(){
+  const wrap=document.getElementById("noteList");
+  wrap.innerHTML="";
+  noteData.forEach((item,idx)=>{
+    const div=document.createElement("div");
+    div.className="card";
+    div.innerHTML=`
+      <div class="check-row">
+        <input type="checkbox" data-id="${item.id}" ${selectedIds.has(item.id)?'checked':''} onchange="toggleSel(${item.id})">
+        <b>${item.kp}</b>
+      </div>
+      <p style="font-size:13px;color:#666">${item.time}</p>
+      <p>${item.origin.slice(0,45)}...</p>
+      <button class="btn secondary" onclick="showDetail(${idx})">查看详情</button>
+    `
+    wrap.appendChild(div);
+  })
+}
+function toggleSel(id){
+  if(selectedIds.has(id)) selectedIds.delete(id);
+  else selectedIds.add(id);
+}
+function selectAll(){
+  if(selectedIds.size >= noteData.length) selectedIds.clear();
+  else noteData.forEach(x=>selectedIds.add(x.id));
+  renderNoteList();
+}
+function showDetail(idx){
+  const item = noteData[idx];
+  let html = `<div class="card"><h4>原题</h4><p>${item.origin}</p><div class="tag">${item.kp}</div><hr style="margin:12px 0">`;
+  item.list.forEach((it,i)=>{
+    html += `<p><b>第${i+1}题：</b>${it.q}</p>
+    <p>✅答案：${it.ans}</p>
+    <p>💡解析：${it.explain}</p><br>`
+  })
+  html += "</div>";
+  document.getElementById("genResult").innerHTML=html;
+  switchTab(document.querySelector('[data-page="page1"]'));
+}
+
+function exportPDF(){
+  if(selectedIds.size===0) return alert("请先勾选错题");
+  const doc = new jsPDF();
+  const sel = noteData.filter(x=>selectedIds.has(x.id));
+  sel.forEach((note,pageIdx)=>{
+    if(pageIdx>0) doc.addPage();
+    let y=15;
+    doc.setFontSize(14);
+    doc.text("原题：",15,y);y+=8;
+    doc.setFontSize(11);
+    doc.text(note.origin.slice(0,80),15,y);y+=10;
+    doc.text("知识点："+note.kp,15,y);y+=12;
+    note.list.forEach((it,i)=>{
+      doc.text(`变式${i+1}: ${it.q}`,15,y);y+=7;
+      doc.text("答案："+it.ans,15,y);y+=7;
+      doc.text("解析："+it.explain.replace(/<.*?>/g,""),15,y);y+=10;
+      if(y>270){y=15;doc.addPage()}
+    })
+  })
+  doc.save("错题本.pdf");
+}
+</script>
+</body>
+</html>
